@@ -4,9 +4,23 @@ export OPT_LEVEL=2
 export RUSTC_OPT_LEVEL=3
 
 JOBS=$(nproc)
-# Reduce jobs by 4 if there are more then 7 cores else set jobs to half of core count
+# CPU limit: reduce jobs by 4 if there are more then 7 cores else set jobs to half of core count
 if [ "$JOBS" -ge 8 ]; then JOBS=$(( JOBS - 4 )); else JOBS=$(( JOBS / 2 )); fi
+
+# RAM limit: the gkrust rustc alone peaks around 21 GB RSS (OOM-killed at that
+# size in the 162 build) and runs alongside the C/C++ jobs. Reserve that, then
+# allow one job per FIREFOX_BUILD_MB_PER_JOB of the remaining MemAvailable,
+# measured when the mozconfig is evaluated (build start). Swap is ignored.
+# Overrides (environment): FIREFOX_BUILD_RUST_PEAK_MB, FIREFOX_BUILD_MB_PER_JOB
+RUST_PEAK_MB="${FIREFOX_BUILD_RUST_PEAK_MB:-22528}"
+MB_PER_JOB="${FIREFOX_BUILD_MB_PER_JOB:-1024}"
+MEM_AVAIL_MB=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+if [ -n "$MEM_AVAIL_MB" ]; then
+    MEM_JOBS=$(( (MEM_AVAIL_MB - RUST_PEAK_MB) / MB_PER_JOB ))
+    if [ "$MEM_JOBS" -lt "$JOBS" ]; then JOBS="$MEM_JOBS"; fi
+fi
 if [ "$JOBS" -le 1 ]; then JOBS=1; fi
+echo "mozconfig: JOBS=$JOBS (nproc=$(nproc), MemAvailable=${MEM_AVAIL_MB:-?} MB, rust peak=$RUST_PEAK_MB MB, per job=$MB_PER_JOB MB)" >&2
 export JOBS="$JOBS"
 # export JOBS="$(nproc)"
 # export JOBS="2"

@@ -55,7 +55,17 @@ All container commands need `export PATH="$PATH:/root/.cargo/bin:/root/bin"` fir
 
 5. **Verify** (in container): `/src/firefox/obj-firefox/dist/firefox/firefox --version`.
 
-6. **Install** (host, **user-run — the agent's work ends at step 5**): the user runs `./install.sh`, which extracts into `~/bin/<version>/`, symlinks `~/bin/firefox`, and installs the desktop file.
+6. **Clean up the container** once the build has ended:
+
+   - **Success** (step 5 passed): stop and remove it. Everything worth keeping (`firefox/`, `obj-firefox`, `mozbuild/`, `sccache/`, `dist/`) lives on mounted volumes.
+
+     ```sh
+     docker stop firefox-build && docker rm firefox-build
+     ```
+
+   - **Failure**: only stop it (`docker stop firefox-build`), so its state stays available for diagnosis. Resume later with `docker start firefox-build`; `run-container.sh` only reports that the container already exists.
+
+7. **Install** (host, **user-run — the agent's work ends at step 6**): the user runs `./install.sh`, which extracts into `~/bin/<version>/`, symlinks `~/bin/firefox`, and installs the desktop file.
 
 ## Finding the version to build
 
@@ -71,7 +81,9 @@ Release tags may appear on the remote (github.com/mozilla-firefox/firefox mirror
 - **`firefox/` is root-owned** (created with `sudo` during initial setup). Host-side file writes fail with PermissionDenied; edit via `docker exec` (container runs as root) or `sudo`.
 - Host-side git on `firefox/` reports `dubious ownership`; use the container for git, or `git config --global --add safe.directory <path>`.
 - **rustup `Invalid cross-device link (os error 18)`** during `rustup update` is an overlayfs rename bug, often on a stale `etc/bash_completion.d` component. Fix: `rustup toolchain uninstall stable && rustup toolchain install stable` (run in container).
-- **Build OOM-killed** (exit 137, `Out of memory: Killed process ... (rustc)` in `journalctl -k`): the host ran out of memory. Lower `JOBS` in `mozconfig`.
-- `mozconfig` sets `AUTOCLOBBER=1`: a version checkout clobbers `obj-firefox` (full rebuild). `JOBS` is `nproc-4` when `nproc >= 8`. `RUSTC_WRAPPER`/`--with-ccache` point at sccache; an empty `sccache/` means a cold cache.
+- **Build OOM-killed** (exit 137, `Out of memory: Killed process ... (rustc)` in `journalctl -k`): the host ran out of memory. `mozconfig` already caps `JOBS` by `MemAvailable` at build start (reserves `FIREFOX_BUILD_RUST_PEAK_MB`, default 22528, for gkrust, then one job per `FIREFOX_BUILD_MB_PER_JOB`, default 1024); the chosen value is printed as `mozconfig: JOBS=...` in the build log. Free memory on the host, or pass a higher reserve via `docker exec -e FIREFOX_BUILD_RUST_PEAK_MB=...` on the build command.
+- `mozconfig` sets `AUTOCLOBBER=1`: a version checkout clobbers `obj-firefox` (full rebuild). `JOBS` is the lower of `nproc-4` (when `nproc >= 8`) and the memory cap above. `RUSTC_WRAPPER`/`--with-ccache` point at sccache; an empty `sccache/` means a cold cache.
+- **`mozconfig` is a single-file bind mount**: tools that save by replacing the file (new inode) leave the running container reading the old version. `docker restart firefox-build` after editing it.
+- No `pgrep`/`ps` in the image; to check whether a build runs, `grep -l "src/bin/build[.]sh" /proc/[0-9]*/cmdline` (the bracket keeps the check from matching itself).
 - Keep build logs in `dist/` (mounted, survives container removal), not in container-local paths.
 - Patches in `patches/` are the CompileNix customizations (ui tour, urlbar select-all, ...). `config.yml` is the applied/not-applied state — keep it in sync when adding or dropping a patch.
